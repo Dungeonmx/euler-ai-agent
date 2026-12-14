@@ -120,6 +120,10 @@ export const ChatWidget = () => {
   const [isReady, setIsReady] = useState(false);
   const scrollRef = useRef(null);
   const audioRef = useRef(null);
+  // Id de la conversacion en el backend. Con el, cada turno se anexa a la
+  // misma fila y cada mensaje se guarda una sola vez (con su timestamp real).
+  // Es un ref y no estado porque se lee y escribe dentro del stream.
+  const conversationIdRef = useRef(null);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -205,12 +209,30 @@ export const ChatWidget = () => {
     let llegoRespuesta = false;
 
     try {
-      const response = await fetch(`${API_BASE}/chat/stream`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: newMessages }),
-        signal: controller.signal,
-      });
+      const postChat = (body) =>
+        fetch(`${API_BASE}/chat/stream`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        });
+
+      // Con id, el backend solo anexa el ultimo mensaje: no hace falta mandar
+      // el historial. Sin id, se manda todo para que la conversacion nueva
+      // arranque con contexto.
+      const conversationId = conversationIdRef.current;
+      let response = await postChat(
+        conversationId
+          ? { messages: [userMessage], conversation_id: conversationId }
+          : { messages: newMessages }
+      );
+
+      // 404 con id: la conversacion ya no existe en el backend (se borro).
+      // Se reintenta una vez como conversacion nueva, con el historial completo.
+      if (response.status === 404 && conversationId) {
+        conversationIdRef.current = null;
+        response = await postChat({ messages: newMessages });
+      }
       llegoRespuesta = true;
 
       // /chat/stream responde text/event-stream, no JSON. Parsear el cuerpo con
@@ -240,7 +262,10 @@ export const ChatWidget = () => {
       const processEvent = () => {
         const data = currentData.join("\n");
 
-        if (currentEvent === "text" && data) {
+        if (currentEvent === "conversation_id" && data) {
+          const id = Number(data.trim());
+          if (Number.isInteger(id) && id > 0) conversationIdRef.current = id;
+        } else if (currentEvent === "text" && data) {
           accumulatedText += data;
           setMessages((prev) => {
             const updated = [...prev];
@@ -353,6 +378,8 @@ export const ChatWidget = () => {
 
   const clearChat = () => {
     setMessages([]);
+    // Limpiar el chat arranca una conversacion nueva en el backend.
+    conversationIdRef.current = null;
   };
 
   const closeIcon = (

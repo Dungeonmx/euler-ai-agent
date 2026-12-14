@@ -405,6 +405,35 @@ Descarga el audio generado.
 curl -o audio.wav http://localhost:8000/audio/assistant_20260817_142010_abc12345.wav
 ```
 
+### GET /conversations/{id}
+
+Devuelve una conversación guardada. Cada mensaje lleva un `timestamp` en UTC
+(ISO 8601) que pone el servidor: el del usuario es la hora en que llegó la
+pregunta y el del asistente, la hora en que la respuesta quedó lista (antes de
+generar el audio). Los mensajes guardados antes de este cambio no lo tienen.
+
+```bash
+curl -s http://localhost:8000/conversations/1 | python3 -m json.tool
+```
+
+```json
+{
+  "id": 1,
+  "messages": {
+    "messages": [
+      { "role": "user", "content": "¿Qué carreras hay?", "hash": "…", "timestamp": "2026-12-12T14:03:22.123456+00:00" },
+      { "role": "assistant", "content": "…", "source": "llm", "cacheable": true, "audio": "/audio/assistant_….wav", "timestamp": "2026-12-12T14:03:27.891011+00:00" }
+    ]
+  },
+  "last_activity": "2026-12-12T14:03:31.002003Z",
+  "expires_at": "2026-12-12T15:03:31.002003Z"
+}
+```
+
+Para que los mensajes se anexen a la misma conversación, enviá en cada turno el
+`conversation_id` que devuelve la respuesta (en `/chat/stream`, el evento
+`conversation_id`).
+
 ### CRUD /datos-entrenamiento
 
 Documentos que se usan como datos de entrenamiento. Requiere que la tabla exista:

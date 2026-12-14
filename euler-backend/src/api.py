@@ -34,6 +34,7 @@ from services.chat import (
     prewarm_canned_audio,
     resolve_answer,
     stream_answer,
+    utc_now_iso,
 )
 from storage.postgresql.session import async_session
 
@@ -172,10 +173,12 @@ async def chat_stream(request: ChatRequest):
         full_text = ""
         audio_filename = None
         had_llm_error = False
+        # Momento en que el texto completo llegó al cliente (el TTS viene después).
+        answered_at = None
 
         async def agent_worker():
             """Ejecuta el agente en segundo plano, emite eventos al queue y recolecta datos."""
-            nonlocal full_text, audio_filename, had_llm_error
+            nonlocal full_text, audio_filename, had_llm_error, answered_at
             try:
                 await event_queue.put(sse_event("conversation_id", conversation_id))
                 async for event_type, event_data, event_raw in agent.event_generator(messages, conversation_id):
@@ -185,6 +188,7 @@ async def chat_stream(request: ChatRequest):
                     elif event_type == "final_text":
                         # El mensaje final del LLM tiene los espacios correctos.
                         full_text = event_data
+                        answered_at = utc_now_iso()
                     elif event_type == "audio":
                         # event_data es "/audio/x.wav"; guardamos solo el nombre
                         # para no duplicar el prefijo al persistir.
@@ -210,6 +214,7 @@ async def chat_stream(request: ChatRequest):
                         audio_filename,
                         source="llm",
                         cacheable=not had_llm_error,
+                        timestamp=answered_at,
                     )
                     await repo.update_with_response(conversation_id, message)
                     await session.commit()

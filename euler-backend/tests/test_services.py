@@ -175,3 +175,75 @@ def test_resolve_answer_gives_up_when_audio_is_slow(monkeypatch):
     assert message["content"] == "El examen es el 12/11."
     assert "audio" not in message
 
+
+
+def _assert_utc_iso(value):
+    from datetime import datetime, timedelta
+
+    parsed = datetime.fromisoformat(value)
+    assert parsed.utcoffset() == timedelta(0)
+    return parsed
+
+
+def test_prepare_turn_stamps_every_message_of_a_new_conversation():
+    messages = [
+        Message(role="user", content="Hola"),
+        Message(role="assistant", content="¡Hola! ¿En qué te ayudo?"),
+        Message(role="user", content="¿Qué carreras hay?"),
+    ]
+    repo, session = FakeRepo(), FakeSession()
+    asyncio.run(
+        chat_service.prepare_turn(_request("", messages=messages), repo, session)
+    )
+    stamps = {m["timestamp"] for m in repo.created_with}
+    assert len(stamps) == 1
+    _assert_utc_iso(stamps.pop())
+
+
+def test_prepare_turn_stamps_appended_user_message():
+    history = [
+        {"role": "user", "content": "Hola", "timestamp": "2026-01-01T10:00:00+00:00"},
+        {"role": "assistant", "content": "¡Hola!", "timestamp": "2026-01-01T10:00:05+00:00"},
+    ]
+    repo, session = FakeRepo(history=history), FakeSession()
+    asyncio.run(
+        chat_service.prepare_turn(
+            _request("¿Qué carreras hay?", conversation_id=7), repo, session
+        )
+    )
+    appended = _assert_utc_iso(repo.appended["timestamp"])
+    # Los mensajes previos conservan su sello original.
+    assert repo.history[0]["timestamp"] == "2026-01-01T10:00:00+00:00"
+    assert appended > _assert_utc_iso(repo.history[1]["timestamp"])
+
+
+def test_assistant_message_stamps_by_default_and_keeps_explicit_timestamp():
+    stamped = chat_service.assistant_message("Hola", None, source="llm", cacheable=True)
+    _assert_utc_iso(stamped["timestamp"])
+
+    explicit = chat_service.assistant_message(
+        "Hola",
+        None,
+        source="llm",
+        cacheable=True,
+        timestamp="2026-01-01T10:00:05+00:00",
+    )
+    assert explicit["timestamp"] == "2026-01-01T10:00:05+00:00"
+
+
+def test_resolve_answer_stamps_guard_and_cache_answers(monkeypatch):
+    monkeypatch.setattr(chat_service, "synthesize_text", lambda *a, **k: None)
+    guard = asyncio.run(chat_service.resolve_answer(chat_service.check("<b>x</b>")))
+    _assert_utc_iso(guard["timestamp"])
+
+    cache = asyncio.run(
+        chat_service.resolve_answer(
+            chat_service.Verdict(
+                action="answer",
+                source="cache",
+                reason="duplicate",
+                text="El examen es el 12/11.",
+            )
+        )
+    )
+    _assert_utc_iso(cache["timestamp"])
