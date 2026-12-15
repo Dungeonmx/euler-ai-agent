@@ -36,6 +36,7 @@ from services.chat import (
     stream_answer,
     utc_now_iso,
 )
+from services.knowledge_base import get_knowledge_base
 from storage.postgresql.session import async_session
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -83,6 +84,9 @@ async def lifespan(_: FastAPI):
     # Pre-generar los audios de rechazo deja el primer rechazo en milisegundos.
     # Se lanza como tarea para no bloquear el arranque si el TTS está caído.
     asyncio.create_task(prewarm_canned_audio())
+    # Cargar la base de conocimiento en segundo plano evita que la primera
+    # consulta que use sus tools pague la lectura de los archivos (~1 s).
+    asyncio.create_task(asyncio.to_thread(get_knowledge_base))
     yield
 
 

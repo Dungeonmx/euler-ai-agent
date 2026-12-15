@@ -7,7 +7,13 @@ from langchain.agents import create_agent
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
-from models.tools import get_carreras, get_recent_news
+from models.tools import (
+    buscar_base_conocimiento,
+    get_carreras,
+    get_recent_news,
+    leer_pagina_base_conocimiento,
+    listar_base_conocimiento,
+)
 
 from .llm_debug import LLMPayloadLogger
 from .logger import logger
@@ -41,7 +47,13 @@ class Agent:
             model_kwargs=model_kwargs,
         )
 
-        self.tools = [get_recent_news, get_carreras]
+        self.tools = [
+            get_recent_news,
+            get_carreras,
+            buscar_base_conocimiento,
+            leer_pagina_base_conocimiento,
+            listar_base_conocimiento,
+        ]
 
         # Sin checkpointer ni system_prompt: el historial y el prompt los arma
         # ``models.prompt.build_llm_messages`` a partir de Postgres. Una sola

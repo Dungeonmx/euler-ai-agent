@@ -9,6 +9,7 @@ Agente de IA con avatar 3D, voz natural y chat en tiempo real, **incrustable en 
 - **Avatar 3D con lip-sync** — Three.js + wawa-lipsync en tiempo real
 - **Visualizador de audio** — Animación de ondas del audio generado
 - **Widget embebible** — Shadow DOM + carga diferida, se agrega con un `<script>` y no toca el sitio anfitrión
+- **Base de conocimiento de la facultad** — el agente busca y lee una base en Markdown (materias, trámites, calendario, Consejo Directivo…) con tools propias
 
 ## Estructura del proyecto
 
@@ -579,6 +580,39 @@ curl -s -X POST http://localhost:8000/documentos-conversor/convertir \
 | `422` | El archivo no se pudo convertir (dañado o no corresponde al formato) |
 
 El endpoint no guarda nada en la base: solo convierte y devuelve el texto. La conversión corre en un hilo aparte para no bloquear el event loop. El límite de tamaño se configura con `DOCUMENT_MAX_MB` en el `.env`.
+
+---
+
+## Base de conocimiento de la facultad
+
+El agente tiene tres tools de solo lectura sobre una base de conocimiento en Markdown, generada a partir de <https://www.ing.unlpam.edu.ar> (627 páginas: fichas de asignaturas con correlativas y contenidos mínimos, planes de estudio, trámites, calendario académico, ingreso, planta docente, actas del Consejo Directivo, etc.). La base no está en este repo; el backend la lee desde la carpeta que indique `KNOWLEDGE_BASE_DIR`.
+
+| Tool | Qué hace |
+|---|---|
+| `buscar_base_conocimiento(consulta, cantidad=5)` | Búsqueda de texto completo (sin tildes ni mayúsculas, ranking BM25 con bonus por título). Devuelve título, ruta, resumen y un fragmento de cada página |
+| `leer_pagina_base_conocimiento(ruta, seccion="", parte=1)` | Contenido de una página. Las largas vienen en partes de `KNOWLEDGE_BASE_MAX_CHARS` caracteres; `seccion` devuelve solo un encabezado o la parte donde aparece un texto. Incluye las páginas enlazadas y la URL de la fuente |
+| `listar_base_conocimiento(carpeta="")` | Subcarpetas y páginas de una carpeta, para recorrer la base |
+
+Configuración en `euler-backend/.env`:
+
+```bash
+# Carpeta base/ de la base de conocimiento (entre comillas si tiene espacios)
+KNOWLEDGE_BASE_DIR="/home/usuario/Documents/base de conocimiento facultad de ingenieria/base"
+# Tamaño máximo de cada parte que devuelve leer_pagina_base_conocimiento
+KNOWLEDGE_BASE_MAX_CHARS=6000
+```
+
+- La base se carga en memoria al arrancar (≈1 s). Si se regenera con `herramientas/actualizar.sh`, hay que reiniciar el backend.
+- Si `KNOWLEDGE_BASE_DIR` falta o no existe, el backend arranca igual: se registra un warning y las tools le responden al LLM que la base no está disponible.
+- Las rutas que manda el LLM solo se buscan en el índice en memoria; nunca se abre un archivo a partir de ellas.
+- Conviene sumar al `SYSTEM_PROMPT` una indicación del estilo «Antes de responder sobre la facultad, consultá la base de conocimiento con buscar_base_conocimiento».
+
+Prueba rápida, sin LLM:
+
+```bash
+cd euler-backend/src
+../.venv/bin/python -c "from models.tools import buscar_base_conocimiento as b; print(b.invoke({'consulta': 'correlativas base de datos'}))"
+```
 
 ---
 
