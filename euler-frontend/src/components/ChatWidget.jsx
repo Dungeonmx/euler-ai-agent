@@ -529,8 +529,17 @@ export const ChatWidget = () => {
                className="h-9 w-9 rounded-full border-2 border-white object-cover shadow-bubble"
              />
              <div className="flex-1">
-               <h2 className="text-sm font-semibold leading-tight text-white">
+               {/*
+                 Etiqueta "Beta": el mismo aviso va en el boton flotante
+                 (`public/iniciar.js`). Va con `border` y no con `ring`: el
+                 ring de Tailwind es un box-shadow que dentro del Shadow DOM
+                 computa en `none` (ver el comentario de arriba).
+               */}
+               <h2 className="flex items-center gap-1.5 text-sm font-semibold leading-tight text-white">
                  Euler
+                 <span className="rounded-full border border-white/50 bg-white/20 px-1.5 py-px text-[10px] font-semibold uppercase leading-tight tracking-wider text-white">
+                   Beta
+                 </span>
                </h2>
                <p className="flex items-center gap-1.5 text-xs text-white/90">
                  <span className="inline-block h-1.5 w-1.5 rounded-full bg-green-200" />
