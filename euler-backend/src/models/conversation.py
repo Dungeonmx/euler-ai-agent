@@ -18,6 +18,9 @@ class Conversation(Base):
     messages: Mapped[dict] = mapped_column(JSON)
     last_activity: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    procesada_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
 
     def __repr__(self) -> str:
         return f"<Conversation(id={self.id}, last_activity={self.last_activity})>"
