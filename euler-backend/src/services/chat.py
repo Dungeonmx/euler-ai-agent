@@ -228,11 +228,17 @@ def assistant_message(
     cacheable: bool,
     reason: str | None = None,
     timestamp: str | None = None,
+    tools: list[dict] | None = None,
 ) -> dict:
     """Construye el mensaje del asistente con su metadata de procedencia.
 
     ``timestamp`` es el momento en que la respuesta quedó lista; si no se pasa,
     se usa el actual.
+
+    ``tools`` es el registro de herramientas del turno (ver
+    ``services.tool_usage``). Solo lo llevan las respuestas del LLM, aunque sea
+    vacío (``[]`` = el modelo contestó sin usar herramientas). Las de caché y
+    las de guardas no lo llevan: ahí no hubo modelo.
     """
     message: dict = {
         "role": "assistant",
@@ -247,6 +253,8 @@ def assistant_message(
     # debe poder reutilizarse otra vez.
     if reason and source == "guard":
         message["guard_reason"] = reason
+    if tools is not None and source == "llm":
+        message["tools"] = list(tools)
     return message
 
 

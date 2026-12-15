@@ -1,8 +1,10 @@
 """Tools de la base de conocimiento de la Facultad de Ingeniería (UNLPam).
 
 Exponen al agente la base en Markdown configurada con ``KNOWLEDGE_BASE_DIR``
-(ver ``services/knowledge_base.py``). Son de solo lectura y nunca lanzan
-excepciones: ante un problema devuelven un texto que el LLM puede transmitir.
+(ver ``services/knowledge_base.py``). Son de solo lectura. Ante un problema
+lanzan ``ToolException`` con un texto que el LLM puede transmitir: así el
+resultado queda marcado como error (ver ``_errores.py``). Una búsqueda sin
+resultados o una ruta inexistente no son errores: se contestan normalmente.
 
 Flujo esperado: ``buscar_base_conocimiento`` → ``leer_pagina_base_conocimiento``
 con la ruta de un resultado. ``listar_base_conocimiento`` sirve para recorrer
@@ -15,6 +17,7 @@ from langchain.tools import tool
 from pydantic import Field
 
 from models.logger import logger
+from models.tools._errores import ToolException, con_errores_controlados
 from services.knowledge_base import formatear_busqueda, get_knowledge_base, leer, listar
 
 _NO_DISPONIBLE = (
@@ -58,15 +61,17 @@ def buscar_base_conocimiento(
     try:
         kb = get_knowledge_base()
         if kb is None:
-            return _NO_DISPONIBLE
+            raise ToolException(_NO_DISPONIBLE)
         respuesta = formatear_busqueda(kb, consulta or "", limite=cantidad)
         logger.debug(
             f"Tool buscar_base_conocimiento | consulta={consulta!r} | cantidad={cantidad}"
         )
         return respuesta
+    except ToolException:
+        raise
     except Exception as e:
         logger.error(f"Error en buscar_base_conocimiento: {e}")
-        return _ERROR
+        raise ToolException(_ERROR) from e
 
 
 @tool
@@ -99,16 +104,18 @@ def leer_pagina_base_conocimiento(
     try:
         kb = get_knowledge_base()
         if kb is None:
-            return _NO_DISPONIBLE
+            raise ToolException(_NO_DISPONIBLE)
         respuesta = leer(kb, ruta or "", seccion=seccion or "", parte=int(parte or 1))
         logger.debug(
             f"Tool leer_pagina_base_conocimiento | ruta={ruta!r} | seccion={seccion!r} "
             f"| parte={parte}"
         )
         return respuesta
+    except ToolException:
+        raise
     except Exception as e:
         logger.error(f"Error en leer_pagina_base_conocimiento: {e}")
-        return _ERROR
+        raise ToolException(_ERROR) from e
 
 
 @tool
@@ -130,10 +137,19 @@ def listar_base_conocimiento(
     try:
         kb = get_knowledge_base()
         if kb is None:
-            return _NO_DISPONIBLE
+            raise ToolException(_NO_DISPONIBLE)
         respuesta = listar(kb, carpeta or "")
         logger.debug(f"Tool listar_base_conocimiento | carpeta={carpeta!r}")
         return respuesta
+    except ToolException:
+        raise
     except Exception as e:
         logger.error(f"Error en listar_base_conocimiento: {e}")
-        return _ERROR
+        raise ToolException(_ERROR) from e
+
+
+con_errores_controlados(
+    buscar_base_conocimiento,
+    leer_pagina_base_conocimiento,
+    listar_base_conocimiento,
+)

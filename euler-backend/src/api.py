@@ -37,6 +37,7 @@ from services.chat import (
     utc_now_iso,
 )
 from services.knowledge_base import get_knowledge_base
+from services.tool_usage import ToolUsageRecorder, hubo_fallas, tools_from_messages
 from storage.postgresql.session import async_session
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -179,6 +180,8 @@ async def chat_stream(request: ChatRequest):
         had_llm_error = False
         # Momento en que el texto completo llegó al cliente (el TTS viene después).
         answered_at = None
+        # Herramientas que usa el agente en este turno; se guardan con la respuesta.
+        tool_usage = ToolUsageRecorder()
 
         async def agent_worker():
             """Ejecuta el agente en segundo plano, emite eventos al queue y recolecta datos."""
@@ -197,6 +200,21 @@ async def chat_stream(request: ChatRequest):
                         # event_data es "/audio/x.wav"; guardamos solo el nombre
                         # para no duplicar el prefijo al persistir.
                         audio_filename = str(event_data).strip().rsplit("/", 1)[-1]
+                    elif event_type == "tool_call":
+                        tool_usage.called(
+                            id=event_data["id"],
+                            name=event_data["name"],
+                            input=event_data["input"],
+                            step=event_data["step"],
+                            at=utc_now_iso(),
+                        )
+                    elif event_type == "tool_output":
+                        tool_usage.finished(
+                            id=event_data["id"],
+                            name=event_data["name"],
+                            status=event_data["status"],
+                            at=utc_now_iso(),
+                        )
                     elif event_type == "error":
                         # Falla del LLM o de conexión: la respuesta no se reutiliza.
                         had_llm_error = True
@@ -213,12 +231,21 @@ async def chat_stream(request: ChatRequest):
             await agent_done.wait()
             try:
                 if full_text:
+                    tools = tool_usage.records()
+                    # Si fallo el LLM o alguna herramienta, la respuesta no se
+                    # reutiliza: al repetir la pregunta se vuelve a consultar.
+                    tool_failed = hubo_fallas(tools)
+                    if tool_failed:
+                        logger.info(
+                            f"Respuesta no reutilizable: fallo una herramienta | conv={conversation_id}"
+                        )
                     message = assistant_message(
                         full_text,
                         audio_filename,
                         source="llm",
-                        cacheable=not had_llm_error,
+                        cacheable=not had_llm_error and not tool_failed,
                         timestamp=answered_at,
+                        tools=tools,
                     )
                     await repo.update_with_response(conversation_id, message)
                     await session.commit()
@@ -297,6 +324,14 @@ async def chat(request: ChatRequest):
 
         output_messages = result["messages"]
         assistant_response = output_messages[-1].content
+        # El estado del agente trae el historial que se le paso y, despues, lo
+        # que agrego en este turno: solo eso tiene las herramientas usadas.
+        tools = tools_from_messages(output_messages[len(messages):])
+        tool_failed = hubo_fallas(tools)
+        if tool_failed:
+            logger.info(
+                f"Respuesta no reutilizable: fallo una herramienta | conv={conversation_id}"
+            )
         logger.debug(f"Respuesta generada: {assistant_response}")
 
         print(f"[RESPONSE] {assistant_response}", flush=True)
@@ -309,7 +344,8 @@ async def chat(request: ChatRequest):
             assistant_response,
             audio_filename,
             source="llm",
-            cacheable=True,
+            cacheable=not tool_failed,
+            tools=tools,
         )
         try:
             await persist_answer(repo, session, conversation_id, message)

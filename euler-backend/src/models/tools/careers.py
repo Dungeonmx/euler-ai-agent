@@ -12,6 +12,7 @@ from pydantic import Field
 from sqlalchemy import or_, select
 
 from models.logger import logger
+from models.tools._errores import ToolException, con_errores_controlados
 from storage.chatbot_public import Carrera, get_chatbot_public_session
 
 
@@ -153,7 +154,10 @@ def get_carreras(
 
     except Exception as e:
         logger.error(f"Error en get_carreras: {e}")
-        return (
+        raise ToolException(
             "No se pudo consultar la información de carreras en este momento. "
             "Por favor, intentá más tarde."
-        )
+        ) from e
+
+
+con_errores_controlados(get_carreras)

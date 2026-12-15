@@ -11,6 +11,7 @@ import {
 } from "../config";
 import { CopyButton } from "./CopyButton";
 import { RichText, plainText } from "./RichText";
+import { ToolActivity } from "./ToolActivity";
 
 /*
   El panel de chat. El boton flotante NO se dibuja aca: lo dibuja
@@ -198,7 +199,36 @@ export const ChatWidget = () => {
     setInputValue("");
     setIsLoading(true);
     const assistantMsgIndex = newMessages.length;
-    setMessages((prev) => [...prev, { role: "assistant", content: "" }]);
+    // `tools`: las herramientas que el modelo va usando, en vivo (ver
+    // `ToolActivity`).
+    setMessages((prev) => [
+      ...prev,
+      { role: "assistant", content: "", tools: [] },
+    ]);
+
+    // Cambia solo el mensaje del asistente de este turno. Se mezcla con lo que
+    // ya tiene para no perder las tools al escribir el texto (o un aviso).
+    const updateAssistant = (cambio) =>
+      setMessages((prev) => {
+        const actual = prev[assistantMsgIndex];
+        // Se borro la conversacion mientras llegaba la respuesta: ya no hay
+        // mensaje que actualizar (y no hay que crear uno suelto).
+        if (actual?.role !== "assistant") return prev;
+        const updated = [...prev];
+        updated[assistantMsgIndex] = {
+          ...actual,
+          ...(typeof cambio === "function" ? cambio(actual) : cambio),
+        };
+        return updated;
+      });
+
+    const parseJson = (data) => {
+      try {
+        return JSON.parse(data);
+      } catch {
+        return null;
+      }
+    };
 
     let accumulatedText = "";
 
@@ -220,18 +250,23 @@ export const ChatWidget = () => {
       // Con id, el backend solo anexa el ultimo mensaje: no hace falta mandar
       // el historial. Sin id, se manda todo para que la conversacion nueva
       // arranque con contexto.
+      // Al backend solo le sirven rol y texto (no las tools que se mostraron).
+      const historial = newMessages.map(({ role, content }) => ({
+        role,
+        content,
+      }));
       const conversationId = conversationIdRef.current;
       let response = await postChat(
         conversationId
           ? { messages: [userMessage], conversation_id: conversationId }
-          : { messages: newMessages }
+          : { messages: historial }
       );
 
       // 404 con id: la conversacion ya no existe en el backend (se borro).
       // Se reintenta una vez como conversacion nueva, con el historial completo.
       if (response.status === 404 && conversationId) {
         conversationIdRef.current = null;
-        response = await postChat({ messages: newMessages });
+        response = await postChat({ messages: historial });
       }
       llegoRespuesta = true;
 
@@ -239,14 +274,7 @@ export const ChatWidget = () => {
       // response.json() consume el stream entero y falla con "Unexpected
       // character at line 1", porque el cuerpo empieza con "event:".
       if (!response.ok) {
-        setMessages((prev) => {
-          const updated = [...prev];
-          updated[assistantMsgIndex] = {
-            role: "assistant",
-            content: AVISO_SERVIDOR,
-          };
-          return updated;
-        });
+        updateAssistant({ content: AVISO_SERVIDOR });
         return;
       }
 
@@ -265,28 +293,54 @@ export const ChatWidget = () => {
         if (currentEvent === "conversation_id" && data) {
           const id = Number(data.trim());
           if (Number.isInteger(id) && id > 0) conversationIdRef.current = id;
+        } else if (currentEvent === "tool_call" && data) {
+          // El modelo decidio usar una herramienta: aparece girando.
+          const llamada = parseJson(data);
+          if (llamada) {
+            updateAssistant((actual) => ({
+              tools: [
+                ...(actual.tools || []),
+                {
+                  id: llamada.id || null,
+                  name: llamada.tool_name,
+                  input: llamada.input || {},
+                  status: "running",
+                },
+              ],
+            }));
+          }
+        } else if (currentEvent === "tool_output") {
+          // La herramienta termino. Se empareja por `id`: corren en paralelo y
+          // pueden terminar en otro orden. Sin `id` (un backend viejo, que
+          // manda el resultado en crudo) se marca la primera que siga girando.
+          const salida = parseJson(data);
+          updateAssistant((actual) => {
+            const tools = [...(actual.tools || [])];
+            const enCurso = (t) => t.status === "running";
+            let i = salida?.id
+              ? tools.findIndex((t) => enCurso(t) && t.id === salida.id)
+              : -1;
+            if (i < 0 && salida?.tool_name) {
+              i = tools.findIndex(
+                (t) => enCurso(t) && t.name === salida.tool_name
+              );
+            }
+            if (i < 0) i = tools.findIndex(enCurso);
+            if (i < 0) return {};
+            tools[i] = {
+              ...tools[i],
+              status: salida?.status === "error" ? "error" : "done",
+            };
+            return { tools };
+          });
         } else if (currentEvent === "text" && data) {
           accumulatedText += data;
-          setMessages((prev) => {
-            const updated = [...prev];
-            updated[assistantMsgIndex] = {
-              role: "assistant",
-              content: accumulatedText,
-            };
-            return updated;
-          });
+          updateAssistant({ content: accumulatedText });
         } else if (currentEvent === "final_text" && data) {
           // El backend manda el mensaje final del LLM, que tiene los espacios
           // correctos. Reemplaza lo acumulado por tokens sin agregar otro globo.
           accumulatedText = data;
-          setMessages((prev) => {
-            const updated = [...prev];
-            updated[assistantMsgIndex] = {
-              role: "assistant",
-              content: accumulatedText,
-            };
-            return updated;
-          });
+          updateAssistant({ content: accumulatedText });
           // El texto ya esta completo: el tiempo restante es solo el TTS.
           // No abortar la conexion mientras se genera el audio.
           clearTimeout(timer);
@@ -298,14 +352,7 @@ export const ChatWidget = () => {
           console.error("El backend reporto un error en el stream");
           // Si ya hay texto, no borrarlo por un fallo de audio.
           if (!accumulatedText) {
-            setMessages((prev) => {
-              const updated = [...prev];
-              updated[assistantMsgIndex] = {
-                role: "assistant",
-                content: AVISO_SERVIDOR,
-              };
-              return updated;
-            });
+            updateAssistant({ content: AVISO_SERVIDOR });
           }
         } else if (currentEvent === "done") {
           setIsLoading(false);
@@ -364,15 +411,22 @@ export const ChatWidget = () => {
       // Si ya llego texto (por ejemplo, fallo solo el audio), no borrarlo.
       if (!accumulatedText) {
         // Reemplaza el placeholder; no agrega una segunda burbuja de asistente.
-        setMessages((prev) => {
-          const updated = [...prev];
-          updated[assistantMsgIndex] = { role: "assistant", content: aviso };
-          return updated;
-        });
+        updateAssistant({ content: aviso });
       }
     } finally {
       clearTimeout(timer);
       setIsLoading(false);
+      // Si la respuesta se corto (timeout, error), ninguna herramienta puede
+      // quedar girando para siempre.
+      updateAssistant((actual) =>
+        actual.tools?.some((t) => t.status === "running")
+          ? {
+              tools: actual.tools.map((t) =>
+                t.status === "running" ? { ...t, status: "stopped" } : t
+              ),
+            }
+          : {}
+      );
     }
   };
 
@@ -514,7 +568,12 @@ export const ChatWidget = () => {
                  </p>
                </div>
              )}
-             {messages.map((msg, index) => (
+             {messages.map((msg, index) =>
+               // El globo del asistente arranca vacio: es donde se va
+               // acumulando el stream. Hasta que llega la primera palabra no
+               // se dibuja: solo se ven los tres puntitos y, si el modelo ya
+               // esta usando herramientas, la lista de herramientas.
+               msg.role === "assistant" && !msg.content && !msg.tools?.length ? null : (
                <div
                  key={index}
                  className={`flex ${
@@ -526,15 +585,21 @@ export const ChatWidget = () => {
                      <RichText text={msg.content} variant="user" />
                    </div>
                  ) : (
-                   <div className="group relative max-w-[80%]">
-                     <div className="rounded-2xl rounded-bl-md border border-gray-300 bg-white px-3 py-2 text-[13px] leading-snug whitespace-pre-wrap text-gray-800 shadow-bubble select-text">
-                       <RichText text={msg.content} variant="assistant" />
-                     </div>
-                     <CopyButton text={plainText(msg.content)} />
+                   <div className="flex max-w-[80%] min-w-0 flex-col items-start gap-1.5">
+                     <ToolActivity tools={msg.tools} />
+                     {msg.content && (
+                       <div className="group relative max-w-full">
+                         <div className="rounded-2xl rounded-bl-md border border-gray-300 bg-white px-3 py-2 text-[13px] leading-snug whitespace-pre-wrap text-gray-800 shadow-bubble select-text">
+                           <RichText text={msg.content} variant="assistant" />
+                         </div>
+                         <CopyButton text={plainText(msg.content)} />
+                       </div>
+                     )}
                    </div>
                  )}
                </div>
-             ))}
+               )
+             )}
              {isLoading && (
                <div className="flex items-center justify-start gap-1 py-1">
                  <span className="flex items-center gap-1 rounded-full bg-white px-3 py-2.5 shadow-bubble">
