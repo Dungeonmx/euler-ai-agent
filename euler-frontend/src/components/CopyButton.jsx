@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { copyText } from "../clipboard";
 
 /*
-  Boton de copiar, en la esquina del globo del asistente.
+  Boton de copiar, en la esquina inferior derecha del globo del asistente.
 
   El texto del chat es seleccionable, pero seleccionar a mano un par de
   parrafos con el mouse es una molestia. Este boton copia la respuesta entera
@@ -35,7 +35,7 @@ export const CopyButton = ({ text }) => {
       onClick={handleClick}
       aria-label={copiado ? "Texto copiado" : "Copiar la respuesta"}
       title={copiado ? "Copiado" : "Copiar"}
-      className="absolute -top-2 -right-2 flex h-6 w-6 items-center justify-center rounded-full border border-gray-300 bg-white text-gray-500 opacity-70 transition hover:bg-gray-100 hover:text-gray-800 hover:opacity-100 focus:opacity-100 cursor-pointer select-none"
+      className="absolute -bottom-2 -right-2 flex h-6 w-6 items-center justify-center rounded-full border border-gray-300 bg-white text-gray-500 opacity-70 transition hover:bg-gray-100 hover:text-gray-800 hover:opacity-100 focus:opacity-100 cursor-pointer select-none"
     >
       {copiado ? (
         <svg

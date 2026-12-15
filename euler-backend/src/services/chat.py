@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from guards import (
     Verdict,
@@ -52,6 +53,20 @@ def _env_flag(name: str, default: bool = True) -> bool:
     if raw is None:
         return default
     return raw.strip().lower() in ("true", "1", "yes", "on")
+
+
+def utc_now_iso() -> str:
+    """Momento actual en UTC, ISO 8601 con zona (``2026-12-12T14:03:22.123456+00:00``).
+
+    Es el formato del campo ``timestamp`` de cada mensaje guardado.
+    """
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _stamp(message: dict, timestamp: str) -> dict:
+    stamped = dict(message)
+    stamped["timestamp"] = timestamp
+    return stamped
 
 
 def response_format() -> str:
@@ -108,7 +123,13 @@ async def prepare_turn(
     if not request.messages:
         raise ValueError("El pedido no contiene mensajes")
 
-    last_message = decorate_user_message(request.messages[-1].model_dump())
+    # El sello lo pone el servidor al recibir el pedido: ``Message`` solo expone
+    # ``role`` y ``content``, así que el cliente no puede mandar uno propio.
+    received_at = utc_now_iso()
+
+    last_message = _stamp(
+        decorate_user_message(request.messages[-1].model_dump()), received_at
+    )
     logger.debug(f"Consulta del usuario: {last_message.get('content')}")
 
     if request.conversation_id:
@@ -119,7 +140,12 @@ async def prepare_turn(
             raise ConversationNotFound(request.conversation_id)
         await session.commit()
     else:
-        history = [decorate_user_message(m.model_dump()) for m in request.messages]
+        # Si el cliente manda historial previo sin ``conversation_id``, esos
+        # mensajes quedan con la hora en que el servidor los recibió.
+        history = [
+            _stamp(decorate_user_message(m.model_dump()), received_at)
+            for m in request.messages
+        ]
         conversation = await repo.create_conversation(history)
         await session.commit()
 
@@ -201,13 +227,25 @@ def assistant_message(
     source: str,
     cacheable: bool,
     reason: str | None = None,
+    timestamp: str | None = None,
+    tools: list[dict] | None = None,
 ) -> dict:
-    """Construye el mensaje del asistente con su metadata de procedencia."""
+    """Construye el mensaje del asistente con su metadata de procedencia.
+
+    ``timestamp`` es el momento en que la respuesta quedó lista; si no se pasa,
+    se usa el actual.
+
+    ``tools`` es el registro de herramientas del turno (ver
+    ``services.tool_usage``). Solo lo llevan las respuestas del LLM, aunque sea
+    vacío (``[]`` = el modelo contestó sin usar herramientas). Las de caché y
+    las de guardas no lo llevan: ahí no hubo modelo.
+    """
     message: dict = {
         "role": "assistant",
         "content": content,
         "source": source,
         "cacheable": cacheable,
+        "timestamp": timestamp or utc_now_iso(),
     }
     if audio_filename:
         message["audio"] = f"/audio/{audio_filename}"
@@ -215,6 +253,8 @@ def assistant_message(
     # debe poder reutilizarse otra vez.
     if reason and source == "guard":
         message["guard_reason"] = reason
+    if tools is not None and source == "llm":
+        message["tools"] = list(tools)
     return message
 
 

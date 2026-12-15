@@ -23,6 +23,7 @@ from models.prompt import build_llm_messages
 from models.sse import sse_event
 from models.tts import generate_audio_filename, synthesize_text
 from repositories.conversation import ConversationRepository
+from router.documents import router as documents_router
 from router.training_data import router as training_data_router
 from schemas.conversation import ChatResponse, ConversationList, ConversationRead
 from services.chat import (
@@ -33,7 +34,10 @@ from services.chat import (
     prewarm_canned_audio,
     resolve_answer,
     stream_answer,
+    utc_now_iso,
 )
+from services.knowledge_base import get_knowledge_base
+from services.tool_usage import ToolUsageRecorder, hubo_fallas, tools_from_messages
 from storage.postgresql.session import async_session
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -81,6 +85,9 @@ async def lifespan(_: FastAPI):
     # Pre-generar los audios de rechazo deja el primer rechazo en milisegundos.
     # Se lanza como tarea para no bloquear el arranque si el TTS está caído.
     asyncio.create_task(prewarm_canned_audio())
+    # Cargar la base de conocimiento en segundo plano evita que la primera
+    # consulta que use sus tools pague la lectura de los archivos (~1 s).
+    asyncio.create_task(asyncio.to_thread(get_knowledge_base))
     yield
 
 
@@ -89,6 +96,7 @@ app = FastAPI(title="Euler AI Agent API", version="1.0.0", lifespan=lifespan)
 app.mount("/euler/js", StaticFiles(directory=str(FRONTEND_DIST_DIR)), name="euler_js")
 
 app.include_router(training_data_router)
+app.include_router(documents_router)
 
 agent = Agent()
 
@@ -170,10 +178,14 @@ async def chat_stream(request: ChatRequest):
         full_text = ""
         audio_filename = None
         had_llm_error = False
+        # Momento en que el texto completo llegó al cliente (el TTS viene después).
+        answered_at = None
+        # Herramientas que usa el agente en este turno; se guardan con la respuesta.
+        tool_usage = ToolUsageRecorder()
 
         async def agent_worker():
             """Ejecuta el agente en segundo plano, emite eventos al queue y recolecta datos."""
-            nonlocal full_text, audio_filename, had_llm_error
+            nonlocal full_text, audio_filename, had_llm_error, answered_at
             try:
                 await event_queue.put(sse_event("conversation_id", conversation_id))
                 async for event_type, event_data, event_raw in agent.event_generator(messages, conversation_id):
@@ -183,10 +195,26 @@ async def chat_stream(request: ChatRequest):
                     elif event_type == "final_text":
                         # El mensaje final del LLM tiene los espacios correctos.
                         full_text = event_data
+                        answered_at = utc_now_iso()
                     elif event_type == "audio":
                         # event_data es "/audio/x.wav"; guardamos solo el nombre
                         # para no duplicar el prefijo al persistir.
                         audio_filename = str(event_data).strip().rsplit("/", 1)[-1]
+                    elif event_type == "tool_call":
+                        tool_usage.called(
+                            id=event_data["id"],
+                            name=event_data["name"],
+                            input=event_data["input"],
+                            step=event_data["step"],
+                            at=utc_now_iso(),
+                        )
+                    elif event_type == "tool_output":
+                        tool_usage.finished(
+                            id=event_data["id"],
+                            name=event_data["name"],
+                            status=event_data["status"],
+                            at=utc_now_iso(),
+                        )
                     elif event_type == "error":
                         # Falla del LLM o de conexión: la respuesta no se reutiliza.
                         had_llm_error = True
@@ -203,11 +231,21 @@ async def chat_stream(request: ChatRequest):
             await agent_done.wait()
             try:
                 if full_text:
+                    tools = tool_usage.records()
+                    # Si fallo el LLM o alguna herramienta, la respuesta no se
+                    # reutiliza: al repetir la pregunta se vuelve a consultar.
+                    tool_failed = hubo_fallas(tools)
+                    if tool_failed:
+                        logger.info(
+                            f"Respuesta no reutilizable: fallo una herramienta | conv={conversation_id}"
+                        )
                     message = assistant_message(
                         full_text,
                         audio_filename,
                         source="llm",
-                        cacheable=not had_llm_error,
+                        cacheable=not had_llm_error and not tool_failed,
+                        timestamp=answered_at,
+                        tools=tools,
                     )
                     await repo.update_with_response(conversation_id, message)
                     await session.commit()
@@ -286,6 +324,14 @@ async def chat(request: ChatRequest):
 
         output_messages = result["messages"]
         assistant_response = output_messages[-1].content
+        # El estado del agente trae el historial que se le paso y, despues, lo
+        # que agrego en este turno: solo eso tiene las herramientas usadas.
+        tools = tools_from_messages(output_messages[len(messages):])
+        tool_failed = hubo_fallas(tools)
+        if tool_failed:
+            logger.info(
+                f"Respuesta no reutilizable: fallo una herramienta | conv={conversation_id}"
+            )
         logger.debug(f"Respuesta generada: {assistant_response}")
 
         print(f"[RESPONSE] {assistant_response}", flush=True)
@@ -298,7 +344,8 @@ async def chat(request: ChatRequest):
             assistant_response,
             audio_filename,
             source="llm",
-            cacheable=True,
+            cacheable=not tool_failed,
+            tools=tools,
         )
         try:
             await persist_answer(repo, session, conversation_id, message)

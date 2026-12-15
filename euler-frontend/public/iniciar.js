@@ -119,6 +119,16 @@
     "i{position:absolute;right:-2px;top:-2px;width:12px;height:12px;",
     "border-radius:9999px;border:2px solid #fff;background:#4ade80}",
     "button[data-loading=true]>i{background:#fcd34d}",
+    // Etiqueta "Beta", abajo al centro (arriba a la derecha esta el puntito de
+    // "en linea"). Es la misma que lleva el encabezado del panel. Fuente y
+    // colores explicitos: el `all:unset` del boton la dejaria heredando nada.
+    // El borde oscuro de 1px es por lo mismo que el del boton: que se vea
+    // sobre una pagina blanca.
+    "b{position:absolute;left:50%;bottom:-.5rem;transform:translateX(-50%);",
+    "padding:1px 5px;border-radius:9999px;background:#fff;color:#4f46e5;",
+    "border:1px solid rgba(15,23,42,.18);pointer-events:none;white-space:nowrap;",
+    "font:700 9px/1.25 ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;",
+    "letter-spacing:.06em;text-transform:uppercase}",
   ].join("");
 
   function build() {
@@ -153,6 +163,13 @@
     // El puntito de "en linea", arriba a la derecha.
     var dot = document.createElement("i");
     button.appendChild(dot);
+
+    // La etiqueta "Beta". Es decorativa para los lectores de pantalla: el
+    // boton ya tiene su `aria-label`, y el panel anuncia "Beta" al abrirse.
+    var beta = document.createElement("b");
+    beta.textContent = "Beta";
+    beta.setAttribute("aria-hidden", "true");
+    button.appendChild(beta);
 
     function setLoading(state) {
       button.setAttribute("data-loading", state ? "true" : "false");

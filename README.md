@@ -9,6 +9,7 @@ Agente de IA con avatar 3D, voz natural y chat en tiempo real, **incrustable en 
 - **Avatar 3D con lip-sync** — Three.js + wawa-lipsync en tiempo real
 - **Visualizador de audio** — Animación de ondas del audio generado
 - **Widget embebible** — Shadow DOM + carga diferida, se agrega con un `<script>` y no toca el sitio anfitrión
+- **Base de conocimiento de la facultad** — el agente busca y lee una base en Markdown (materias, trámites, calendario, Consejo Directivo…) con tools propias
 
 ## Estructura del proyecto
 
@@ -405,6 +406,35 @@ Descarga el audio generado.
 curl -o audio.wav http://localhost:8000/audio/assistant_20260817_142010_abc12345.wav
 ```
 
+### GET /conversations/{id}
+
+Devuelve una conversación guardada. Cada mensaje lleva un `timestamp` en UTC
+(ISO 8601) que pone el servidor: el del usuario es la hora en que llegó la
+pregunta y el del asistente, la hora en que la respuesta quedó lista (antes de
+generar el audio). Los mensajes guardados antes de este cambio no lo tienen.
+
+```bash
+curl -s http://localhost:8000/conversations/1 | python3 -m json.tool
+```
+
+```json
+{
+  "id": 1,
+  "messages": {
+    "messages": [
+      { "role": "user", "content": "¿Qué carreras hay?", "hash": "…", "timestamp": "2026-12-12T14:03:22.123456+00:00" },
+      { "role": "assistant", "content": "…", "source": "llm", "cacheable": true, "audio": "/audio/assistant_….wav", "timestamp": "2026-12-12T14:03:27.891011+00:00" }
+    ]
+  },
+  "last_activity": "2026-12-12T14:03:31.002003Z",
+  "expires_at": "2026-12-12T15:03:31.002003Z"
+}
+```
+
+Para que los mensajes se anexen a la misma conversación, enviá en cada turno el
+`conversation_id` que devuelve la respuesta (en `/chat/stream`, el evento
+`conversation_id`).
+
 ### CRUD /datos-entrenamiento
 
 Documentos que se usan como datos de entrenamiento. Requiere que la tabla exista:
@@ -484,6 +514,105 @@ curl -X DELETE http://localhost:8000/datos-entrenamiento/1
 ```
 
 Validaciones: `titulo` entre 1 y 500 caracteres, `contenido` no vacío (se recorta con `strip`), `page >= 1` y `per_page` entre 1 y 100. Un `id` inexistente devuelve `404`; un cuerpo inválido, `422`. El esquema interactivo está en `http://localhost:8000/docs`.
+
+### GET /documentos-conversor/formatos
+
+Lista los formatos que acepta el conversor de documentos.
+
+```bash
+curl -s http://localhost:8000/documentos-conversor/formatos | python3 -m json.tool
+```
+
+```json
+{
+  "formats": [
+    {
+      "extension": ".pdf",
+      "mime_type": "application/pdf",
+      "description": "Documento PDF"
+    },
+    {
+      "extension": ".docx",
+      "mime_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "description": "Documento Word"
+    },
+    {
+      "extension": ".pptx",
+      "mime_type": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "description": "Presentacion PowerPoint"
+    },
+    {
+      "extension": ".xlsx",
+      "mime_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "description": "Planilla Excel"
+    }
+  ]
+}
+```
+
+### POST /documentos-conversor/convertir
+
+Recibe un documento (`multipart/form-data`, campo `file`) y devuelve su contenido como Markdown: texto plano con títulos, listas y tablas mínimas, listo para alimentar al LLM. Lo convierte [MarkItDown](https://github.com/microsoft/markitdown).
+
+```bash
+curl -s -X POST http://localhost:8000/documentos-conversor/convertir \
+  -F "file=@reglamento.pdf" | python3 -m json.tool
+```
+
+**Respuesta:**
+
+```json
+{
+  "filename": "reglamento.pdf",
+  "extension": ".pdf",
+  "markdown": "# Reglamento académico\n\n...",
+  "characters": 1234
+}
+```
+
+**Errores:**
+
+| Código | Motivo |
+|--------|--------|
+| `400` | El archivo está vacío |
+| `413` | Supera el límite de `DOCUMENT_MAX_MB` (20 MB por defecto) |
+| `415` | Extensión no soportada |
+| `422` | El archivo no se pudo convertir (dañado o no corresponde al formato) |
+
+El endpoint no guarda nada en la base: solo convierte y devuelve el texto. La conversión corre en un hilo aparte para no bloquear el event loop. El límite de tamaño se configura con `DOCUMENT_MAX_MB` en el `.env`.
+
+---
+
+## Base de conocimiento de la facultad
+
+El agente tiene tres tools de solo lectura sobre una base de conocimiento en Markdown, generada a partir de <https://www.ing.unlpam.edu.ar> (627 páginas: fichas de asignaturas con correlativas y contenidos mínimos, planes de estudio, trámites, calendario académico, ingreso, planta docente, actas del Consejo Directivo, etc.). La base no está en este repo; el backend la lee desde la carpeta que indique `KNOWLEDGE_BASE_DIR`.
+
+| Tool | Qué hace |
+|---|---|
+| `buscar_base_conocimiento(consulta, cantidad=5)` | Búsqueda de texto completo (sin tildes ni mayúsculas, ranking BM25 con bonus por título). Devuelve título, ruta, resumen y un fragmento de cada página |
+| `leer_pagina_base_conocimiento(ruta, seccion="", parte=1)` | Contenido de una página. Las largas vienen en partes de `KNOWLEDGE_BASE_MAX_CHARS` caracteres; `seccion` devuelve solo un encabezado o la parte donde aparece un texto. Incluye las páginas enlazadas y la URL de la fuente |
+| `listar_base_conocimiento(carpeta="")` | Subcarpetas y páginas de una carpeta, para recorrer la base |
+
+Configuración en `euler-backend/.env`:
+
+```bash
+# Carpeta base/ de la base de conocimiento (entre comillas si tiene espacios)
+KNOWLEDGE_BASE_DIR="/home/usuario/Documents/base de conocimiento facultad de ingenieria/base"
+# Tamaño máximo de cada parte que devuelve leer_pagina_base_conocimiento
+KNOWLEDGE_BASE_MAX_CHARS=6000
+```
+
+- La base se carga en memoria al arrancar (≈1 s). Si se regenera con `herramientas/actualizar.sh`, hay que reiniciar el backend.
+- Si `KNOWLEDGE_BASE_DIR` falta o no existe, el backend arranca igual: se registra un warning y las tools le responden al LLM que la base no está disponible.
+- Las rutas que manda el LLM solo se buscan en el índice en memoria; nunca se abre un archivo a partir de ellas.
+- Conviene sumar al `SYSTEM_PROMPT` una indicación del estilo «Antes de responder sobre la facultad, consultá la base de conocimiento con buscar_base_conocimiento».
+
+Prueba rápida, sin LLM:
+
+```bash
+cd euler-backend/src
+../.venv/bin/python -c "from models.tools import buscar_base_conocimiento as b; print(b.invoke({'consulta': 'correlativas base de datos'}))"
+```
 
 ---
 

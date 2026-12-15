@@ -12,6 +12,7 @@ from pydantic import Field
 from sqlalchemy import select
 
 from models.logger import logger
+from models.tools._errores import ToolException, con_errores_controlados
 from storage.chatbot_public import Contenido, get_chatbot_public_session
 
 
@@ -26,6 +27,9 @@ def fetch_faculty_news(n: int = 5) -> list[Contenido]:
         return list(result.scalars().all())
 
 
+_ERROR = "No se pudieron obtener novedades en este momento. Por favor, intentá más tarde."
+
+
 @tool
 def get_recent_news(
     cantidad: int = Field(default=5, description="Número de novedades a obtener, entre 1 y 10"),
@@ -37,14 +41,20 @@ def get_recent_news(
     llamados, ofertas laborales, becas, o cualquier información reciente de la facultad.
     El argumento 'cantidad' determina cuántas novedades devolver (máximo 10)."""
     cantidad = max(1, min(cantidad, 10))
-    news = fetch_faculty_news(n=cantidad)
+    try:
+        news = fetch_faculty_news(n=cantidad)
+    except Exception as e:
+        # Antes no se atrapaba: una caida de MariaDB cortaba el agente entero.
+        logger.error(f"Error en get_recent_news: {e}")
+        raise ToolException(_ERROR) from e
 
     logger.debug(
         f"Tool get_recent_news | Params: cantidad={cantidad} | Respuesta: {len(news)} novedades obtenidas"
     )
 
     if not news:
-        return "No se pudieron obtener novedades en este momento. Por favor, intentá más tarde."
+        # La consulta anduvo pero no hay novedades: no es un error.
+        return "No hay novedades publicadas en este momento."
 
     partes = []
     for i, item in enumerate(news, 1):
@@ -60,3 +70,6 @@ def get_recent_news(
         partes.append("\n".join(lineas))
 
     return "\n\n".join(partes)
+
+
+con_errores_controlados(get_recent_news)

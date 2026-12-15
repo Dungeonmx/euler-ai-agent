@@ -4,10 +4,16 @@ import os
 from pathlib import Path
 
 from langchain.agents import create_agent
-from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
-from models.tools import get_carreras, get_recent_news
+from models.tools import (
+    buscar_base_conocimiento,
+    get_carreras,
+    get_recent_news,
+    leer_pagina_base_conocimiento,
+    listar_base_conocimiento,
+)
 
 from .llm_debug import LLMPayloadLogger
 from .logger import logger
@@ -41,7 +47,13 @@ class Agent:
             model_kwargs=model_kwargs,
         )
 
-        self.tools = [get_recent_news, get_carreras]
+        self.tools = [
+            get_recent_news,
+            get_carreras,
+            buscar_base_conocimiento,
+            leer_pagina_base_conocimiento,
+            listar_base_conocimiento,
+        ]
 
         # Sin checkpointer ni system_prompt: el historial y el prompt los arma
         # ``models.prompt.build_llm_messages`` a partir de Postgres. Una sola
@@ -66,6 +78,9 @@ class Agent:
         # full_text_final: texto completo del mensaje final del LLM (correcto para TTS)
         full_text_stream = ""
         full_text_final = ""
+        # Paso del modelo en el que se pidió cada tool. Las que pide en una
+        # misma respuesta corren en paralelo y comparten paso.
+        tool_step = 0
 
         config = self._config(conversation_id)
 
@@ -99,19 +114,56 @@ class Agent:
                                 if isinstance(msg, AIMessage) and msg.content and not msg.tool_calls:
                                     full_text_final = msg.content
                                 if hasattr(msg, "tool_calls") and msg.tool_calls:
+                                    tool_step += 1
                                     for tc in msg.tool_calls:
                                         logger.debug(f"Tool usada: {tc['name']} | Params: {json.dumps(tc['args'])}")
+                                        # El `id` deja que el cliente empareje la llamada
+                                        # con su `tool_output`: las tools corren en paralelo
+                                        # (un `Send` por llamada) y pueden terminar en otro orden.
                                         raw = _sse_event(
                                             "tool_call",
-                                            json.dumps({"tool_name": tc["name"], "input": tc["args"]}),
+                                            json.dumps({
+                                                "id": tc.get("id"),
+                                                "tool_name": tc["name"],
+                                                "input": tc["args"],
+                                            }),
                                         )
-                                        yield ("tool_call", tc, raw)
+                                        yield (
+                                            "tool_call",
+                                            {
+                                                "id": tc.get("id"),
+                                                "name": tc["name"],
+                                                "input": tc["args"],
+                                                "step": tool_step,
+                                            },
+                                            raw,
+                                        )
                         elif source == "tools":
                             for msg in update.get("messages", []):
-                                if hasattr(msg, "content") and msg.content:
-                                    logger.debug(f"Respuesta de tool {msg.content[:200]}")
-                                    raw = _sse_event("tool_output", msg.content)
-                                    yield ("tool_output", msg.content, raw)
+                                if not isinstance(msg, ToolMessage):
+                                    continue
+                                logger.debug(f"Respuesta de tool {str(msg.content)[:200]}")
+                                # Al cliente solo le llega el aviso de que la tool
+                                # terminó (y si falló), no el resultado: puede ser una
+                                # página entera de la base de conocimiento y el
+                                # navegador no lo usa para nada.
+                                raw = _sse_event(
+                                    "tool_output",
+                                    json.dumps({
+                                        "id": msg.tool_call_id,
+                                        "tool_name": msg.name,
+                                        "status": msg.status,
+                                    }),
+                                )
+                                yield (
+                                    "tool_output",
+                                    {
+                                        "id": msg.tool_call_id,
+                                        "name": msg.name,
+                                        "status": msg.status,
+                                    },
+                                    raw,
+                                )
 
             # Usar el texto final del LLM para TTS (tiene espacios correctos)
             # Si por alguna razón full_text_final está vacío, caer al stream
