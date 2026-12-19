@@ -598,7 +598,7 @@ export const ChatWidget = () => {
                      <ToolActivity tools={msg.tools} />
                      {msg.content && (
                        <div className="group relative max-w-full">
-                         <div className="rounded-2xl rounded-bl-md border border-gray-300 bg-white px-3 py-2 text-[13px] leading-snug whitespace-pre-wrap text-gray-800 shadow-bubble select-text">
+                         <div className="rounded-2xl rounded-bl-md border border-gray-300 bg-white px-3 py-2 text-[13px] leading-snug text-gray-800 shadow-bubble select-text">
                            <RichText text={msg.content} variant="assistant" />
                          </div>
                          <CopyButton text={plainText(msg.content)} />

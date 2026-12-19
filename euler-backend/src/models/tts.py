@@ -8,6 +8,7 @@ from pathlib import Path
 import requests
 
 from .logger import logger
+from .texto_voz import texto_para_voz
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GENERATED_AUDIO_DIR = REPO_ROOT / "audios" / "generated"
@@ -34,8 +35,10 @@ def synthesize_text(text: str, output_path: Path | None = None) -> dict:
     else:
         output_filename = output_path.name
 
+    # La respuesta viene en Markdown: al TTS le llega solo lo que se lee en voz
+    # alta. Si la limpieza dejara el texto vacío (solo una URL), va el original.
     payload = {
-        "input": text,
+        "input": texto_para_voz(text) or text,
         "voice": voice,
         "response_format": response_format,
         "seed": seed,

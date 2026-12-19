@@ -10,6 +10,11 @@ secuencia válida para el motor de inferencia:
   (Qwen/llama.cpp) o dentro del primer mensaje del usuario (Gemma, que no
   soporta el rol ``system``).
 
+El system prompt vive en ``prompts/system_prompt.md`` (versionado). Se puede
+apuntar a otro archivo con ``SYSTEM_PROMPT_FILE``, y la variable
+``SYSTEM_PROMPT`` (si no está vacía) tiene prioridad sobre el archivo. Ver
+``load_system_prompt``.
+
 No hay checkpointer: el historial lo aporta la base en cada request, así que la
 conversación sobrevive a reinicios y las respuestas de guarda también entran en
 el contexto.
@@ -18,11 +23,23 @@ el contexto.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Iterable, Literal
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 
+from .logger import logger
+
 SystemMode = Literal["system", "first_user"]
+
+BACKEND_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_SYSTEM_PROMPT_FILE = BACKEND_ROOT / "prompts" / "system_prompt.md"
+
+# (ruta, mtime) -> texto. Se relee solo si el archivo cambió, así un ajuste del
+# prompt se toma en la consulta siguiente sin reiniciar el backend.
+_prompt_cache: dict[str, tuple[float, str]] = {}
+# Última fuente informada en el log, para no repetir el aviso en cada consulta.
+_last_source: str | None = None
 
 _USER_ROLES = frozenset({"user", "human"})
 _ASSISTANT_ROLES = frozenset({"assistant", "ai"})
@@ -41,7 +58,7 @@ def build_llm_messages(
     actual del usuario como último elemento.
     """
     if system_prompt is None:
-        system_prompt = os.getenv("SYSTEM_PROMPT") or ""
+        system_prompt = load_system_prompt()
     if mode is None:
         mode = os.getenv("LLM_SYSTEM_MODE", "system")
     if max_turns is None:
@@ -68,6 +85,55 @@ def build_llm_messages(
         return messages
 
     return [SystemMessage(content=system_prompt), *messages]
+
+
+def load_system_prompt() -> str:
+    """Devuelve el system prompt vigente.
+
+    Orden de prioridad:
+
+    1. ``SYSTEM_PROMPT`` si está definida y no está vacía (compatibilidad con
+       los ``.env`` que traen el prompt en una sola línea);
+    2. el archivo de ``SYSTEM_PROMPT_FILE`` (relativo a ``euler-backend/`` si no
+       es absoluto), por defecto ``prompts/system_prompt.md``.
+
+    Si el archivo no existe o no se puede leer, se loguea el error y se sigue
+    sin system prompt: el chat responde igual, aunque sin las reglas.
+    """
+    from_env = (os.getenv("SYSTEM_PROMPT") or "").strip()
+    if from_env:
+        _log_source("la variable SYSTEM_PROMPT (tiene prioridad sobre el archivo)")
+        return from_env
+
+    raw_path = (os.getenv("SYSTEM_PROMPT_FILE") or "").strip()
+    path = Path(raw_path).expanduser() if raw_path else DEFAULT_SYSTEM_PROMPT_FILE
+    if not path.is_absolute():
+        path = BACKEND_ROOT / path
+
+    try:
+        mtime = path.stat().st_mtime
+        cached = _prompt_cache.get(str(path))
+        if cached and cached[0] == mtime:
+            return cached[1]
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError as error:
+        _log_source(f"ninguna: no se pudo leer {path} ({error})", error=True)
+        return ""
+
+    _prompt_cache[str(path)] = (mtime, text)
+    _log_source(f"el archivo {path}")
+    return text
+
+
+def _log_source(source: str, *, error: bool = False) -> None:
+    global _last_source
+    if source == _last_source:
+        return
+    _last_source = source
+    if error:
+        logger.error(f"System prompt: {source}")
+    else:
+        logger.info(f"System prompt tomado de {source}")
 
 
 def _env_int(name: str, default: int) -> int:

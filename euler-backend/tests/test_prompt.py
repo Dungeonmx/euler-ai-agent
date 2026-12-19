@@ -218,3 +218,70 @@ def test_agent_receives_valid_alternating_payload():
     )
 
     assert recorder.roles == [["human"], ["human", "ai", "human"]]
+
+
+def test_system_prompt_comes_from_file(monkeypatch, tmp_path):
+    from models import prompt
+
+    archivo = tmp_path / "prompt.md"
+    archivo.write_text("  SOS EULER DESDE ARCHIVO\n", encoding="utf-8")
+    monkeypatch.delenv("SYSTEM_PROMPT", raising=False)
+    monkeypatch.setenv("SYSTEM_PROMPT_FILE", str(archivo))
+
+    assert prompt.load_system_prompt() == "SOS EULER DESDE ARCHIVO"
+    messages = build_llm_messages([{"role": "user", "content": "hola"}], mode="system")
+    assert messages[0].content == "SOS EULER DESDE ARCHIVO"
+
+
+def test_system_prompt_file_is_reread_when_it_changes(monkeypatch, tmp_path):
+    import os
+
+    from models import prompt
+
+    archivo = tmp_path / "prompt.md"
+    archivo.write_text("VERSION 1", encoding="utf-8")
+    monkeypatch.delenv("SYSTEM_PROMPT", raising=False)
+    monkeypatch.setenv("SYSTEM_PROMPT_FILE", str(archivo))
+    assert prompt.load_system_prompt() == "VERSION 1"
+
+    archivo.write_text("VERSION 2", encoding="utf-8")
+    stat = archivo.stat()
+    os.utime(archivo, (stat.st_atime, stat.st_mtime + 5))
+    assert prompt.load_system_prompt() == "VERSION 2"
+
+
+def test_env_system_prompt_has_priority_over_file(monkeypatch, tmp_path):
+    from models import prompt
+
+    archivo = tmp_path / "prompt.md"
+    archivo.write_text("DEL ARCHIVO", encoding="utf-8")
+    monkeypatch.setenv("SYSTEM_PROMPT_FILE", str(archivo))
+    monkeypatch.setenv("SYSTEM_PROMPT", "DEL ENTORNO")
+    assert prompt.load_system_prompt() == "DEL ENTORNO"
+
+
+def test_missing_system_prompt_file_means_no_prompt(monkeypatch, tmp_path):
+    from models import prompt
+
+    monkeypatch.delenv("SYSTEM_PROMPT", raising=False)
+    monkeypatch.setenv("SYSTEM_PROMPT_FILE", str(tmp_path / "no-existe.md"))
+    assert prompt.load_system_prompt() == ""
+
+
+def test_default_system_prompt_file_is_versioned_and_has_the_rules(monkeypatch):
+    from models import prompt
+
+    monkeypatch.delenv("SYSTEM_PROMPT", raising=False)
+    monkeypatch.delenv("SYSTEM_PROMPT_FILE", raising=False)
+    texto = prompt.load_system_prompt()
+    assert texto.startswith("Sos Euler")
+    for seccion in (
+        "## ROL DEL ASISTENTE",
+        "## RESTRICCIONES IMPORTANTES",
+        "## ENLACES",
+        "## FORMATO DE LAS RESPUESTAS",
+        "## REGLA FUNDAMENTAL",
+    ):
+        assert seccion in texto
+    # La regla vieja contradecía el formato pedido.
+    assert "single paragraph" not in texto

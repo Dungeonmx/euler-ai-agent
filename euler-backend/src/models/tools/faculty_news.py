@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from models.logger import logger
 from models.tools._errores import ToolException, con_errores_controlados
+from models.tools._urls import url_segura
 from storage.chatbot_public import Contenido, get_chatbot_public_session
 
 
@@ -66,7 +67,7 @@ def get_recent_news(
         if item.resumen:
             lineas.append(f"Resumen: {item.resumen}")
         if item.url:
-            lineas.append(f"URL: {item.url}")
+            lineas.append(f"URL: {url_segura(item.url)}")
         partes.append("\n".join(lineas))
 
     return "\n\n".join(partes)

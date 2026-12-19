@@ -320,8 +320,9 @@ Hay tres capas, de la más fuerte a la más débil:
    bloques de PHP (`<?php … ?>`) y los comentarios. Los links solo se vuelven `<a>` si el
    esquema es `http` o `https`: un `javascript:` en un `href` se ejecuta con un click.
    Es la red de seguridad para el día que alguien meta un `innerHTML` sin querer.
-3. **El prompt** (backend). `SYSTEM_PROMPT` termina con la instrucción de responder en
-   texto plano, sin HTML ni bloques de código (`euler-backend/src/models/agent.py`).
+3. **El prompt** (backend). `euler-backend/prompts/system_prompt.md` le pide al modelo
+   Markdown simple (negritas, listas, tablas, enlaces con texto ancla corto), le prohíbe
+   generar código y lo limita al rol institucional.
 
 El botón de copiar también copia el texto ya saneado, así que al portapapeles no viaja
 markup.
@@ -334,6 +335,22 @@ markup.
    CORS_ORIGINS=https://www.ing.unlpam.edu.ar,https://ing.unlpam.edu.ar
    ```
    Sin esto, en un dominio real el chat no responde nada (aunque en local funcione, porque el proxy de Vite oculta el problema).
+3. Dejar `SYSTEM_PROMPT` vacía (o sin definir) en el `.env` del servidor: si tiene un valor, reemplaza a `prompts/system_prompt.md` y el modelo sigue con las reglas viejas. Al arrancar, el log dice de dónde se tomó el prompt.
+
+---
+
+## System prompt y formato de las respuestas
+
+El prompt está en `euler-backend/prompts/system_prompt.md`, versionado junto al código. Se relee solo cuando el archivo cambia, así que un ajuste se toma en la consulta siguiente sin reiniciar. `SYSTEM_PROMPT_FILE` apunta a otro archivo; `SYSTEM_PROMPT`, si tiene valor, reemplaza al archivo.
+
+Define el rol institucional (orientar, no enseñar contenidos de las materias), el uso de las tools, los enlaces (siempre con texto ancla corto) y el formato: el modelo responde en **Markdown** con títulos, listas, tablas y negritas.
+
+Ese Markdown tiene dos destinos:
+
+- **El widget** lo dibuja con `euler-frontend/src/components/RichText.jsx`: títulos, listas (con sublistas), tablas con scroll horizontal, citas para advertencias, negritas, cursivas y enlaces. Las URLs sueltas largas se muestran acortadas (`dominio/…/archivo.pdf`).
+- **El TTS** recibe el texto sin marcas (`euler-backend/src/models/texto_voz.py`): se leen los textos de los enlaces pero no las URLs, y los títulos, ítems y filas de tabla terminan en punto para que la voz haga la pausa.
+
+Las tools codifican las URLs que vienen de la base (`models/tools/_urls.py`): algunas tienen espacios y tildes, y el modelo las copiaba tal cual, rompiendo el enlace.
 
 ---
 
@@ -605,7 +622,7 @@ KNOWLEDGE_BASE_MAX_CHARS=6000
 - La base se carga en memoria al arrancar (≈1 s). Si se regenera con `herramientas/actualizar.sh`, hay que reiniciar el backend.
 - Si `KNOWLEDGE_BASE_DIR` falta o no existe, el backend arranca igual: se registra un warning y las tools le responden al LLM que la base no está disponible.
 - Las rutas que manda el LLM solo se buscan en el índice en memoria; nunca se abre un archivo a partir de ellas.
-- Conviene sumar al `SYSTEM_PROMPT` una indicación del estilo «Antes de responder sobre la facultad, consultá la base de conocimiento con buscar_base_conocimiento».
+- El system prompt (`euler-backend/prompts/system_prompt.md`) ya le indica al modelo que consulte la base con `buscar_base_conocimiento` antes de responder sobre la facultad.
 
 Prueba rápida, sin LLM:
 

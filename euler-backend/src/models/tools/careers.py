@@ -13,6 +13,7 @@ from sqlalchemy import or_, select
 
 from models.logger import logger
 from models.tools._errores import ToolException, con_errores_controlados
+from models.tools._urls import url_segura
 from storage.chatbot_public import Carrera, get_chatbot_public_session
 
 
@@ -95,7 +96,7 @@ def _format_detail(carrera: Carrera) -> str:
     if carrera.perfil:
         lines.append(f"Perfil profesional: {carrera.perfil.strip()}")
     if carrera.plan_pdf_url:
-        lines.append(f"Plan de estudios (PDF): {carrera.plan_pdf_url}")
+        lines.append(f"Plan de estudios (PDF): {url_segura(carrera.plan_pdf_url)}")
     return "\n".join(lines)
 
 
