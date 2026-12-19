@@ -202,9 +202,17 @@ class Agent:
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.error(f"Error en agent: {e}")
-            raw = _sse_event("error", json.dumps({"detail": str(e)}))
-            yield ("error", {"detail": str(e)}, raw)
+            # Con el tipo y el traceback: varias excepciones de red (un timeout
+            # de httpx, una conexión que el servidor del LLM corta a mitad del
+            # stream) tienen el mensaje vacío, y el log decía solo "Error en
+            # agent:" sin forma de saber qué pasó.
+            logger.exception(
+                f"Error en agent ({type(e).__name__}) | conv={conversation_id} | "
+                f"texto recibido: {len(full_text_stream)} caracteres: {e!r}"
+            )
+            detail = str(e) or type(e).__name__
+            raw = _sse_event("error", json.dumps({"detail": detail}))
+            yield ("error", {"detail": detail}, raw)
             yield ("done", "", _sse_event("done"))
 
     def invoke(self, messages: list[BaseMessage], conversation_id: int = None):

@@ -58,22 +58,41 @@ const AVISO_TIMEOUT =
   "Perdón, estoy tardando demasiado en pensar esto. Ya estoy trabajando para solucionarlo, probá de nuevo en un momento.";
 const AVISO_SERVIDOR =
   "Uy, algo falló de mi lado. Ya lo estoy revisando. Probá de nuevo en un ratito.";
+/*
+  Se muestra debajo de una respuesta que se corto antes de terminar (por
+  tiempo, por un fallo del LLM o de la conexion). Si fue por tiempo, el
+  backend igual termina y guarda la respuesta completa: al reenviar la misma
+  pregunta, la guarda de preguntas repetidas la devuelve al instante.
+*/
+const AVISO_INCOMPLETA =
+  "La respuesta quedó incompleta. Enviame la pregunta de nuevo para verla entera.";
 const AVISO_CONEXION =
   "No pude conectarme. Revisá tu conexión a internet y probá de nuevo.";
 
 /*
-  Si el backend no contesta en este tiempo, el front corta la peticion el mismo
-  modo en que lo haria el usuario. Sin esto, si el LLM se cuelga, los tres
-  puntitos quedan girando para siempre y el input se queda bloqueado: no hay
-  forma de recuperarse sin recargar la pagina.
+  Cuando el front deja de esperar y corta la peticion. Sin esto, si el LLM se
+  cuelga, los tres puntitos quedan girando para siempre y el input se queda
+  bloqueado: no hay forma de recuperarse sin recargar la pagina.
 
-  1:30 minuto. Antes eran 50 segundos, y con el LLM pensando en una consulta
-  larga (o con el backend momentaneamente lento) se cortaba antes de que
-  llegara la respuesta. El timer se cancela en cuanto llega el texto final
-  (`final_text`), asi que el tiempo extra solo se paga cuando realmente hay que
-  esperar: mientras se esta generando el audio no cuenta.
+  Son dos topes:
+
+    SIN_NOVEDADES  tiempo maximo sin recibir NADA del backend. Se reinicia con
+                   cada pedazo del stream (una herramienta, una palabra). Un
+                   backend vivo que esta trabajando nunca llega a cortarse.
+    MAXIMO         techo absoluto para toda la respuesta, por si el stream
+                   sigue mandando cosas pero no termina nunca.
+
+  Antes habia un unico tope de 90 s contado desde que se mandaba la pregunta, y
+  cortaba respuestas largas a la mitad aunque el modelo estuviera escribiendo:
+  con dos herramientas, el razonamiento y la redaccion, una respuesta normal
+  tarda entre 1 y 2,5 minutos. El silencio mas largo de un turno sano es el
+  razonamiento antes de la primera palabra (~30 s), que no se transmite.
+
+  Los dos se cancelan en cuanto llega el texto final (`final_text`): mientras
+  se genera el audio no cuenta.
 */
-const TIMEOUT_MS = 90 * 1000;
+const TIMEOUT_SIN_NOVEDADES_MS = 90 * 1000;
+const TIMEOUT_MAXIMO_MS = 5 * 60 * 1000;
 
 /*
   El panel no se muestra hasta que esta TODO listo.
@@ -231,9 +250,28 @@ export const ChatWidget = () => {
     };
 
     let accumulatedText = "";
+    // `final_text` llego: el texto esta completo. Si la peticion se corta
+    // antes, lo que se ve es solo una parte de la respuesta.
+    let textoCompleto = false;
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    const timerMaximo = setTimeout(() => controller.abort(), TIMEOUT_MAXIMO_MS);
+    let timerSinNovedades = setTimeout(
+      () => controller.abort(),
+      TIMEOUT_SIN_NOVEDADES_MS
+    );
+    const hayNovedades = () => {
+      if (textoCompleto) return;
+      clearTimeout(timerSinNovedades);
+      timerSinNovedades = setTimeout(
+        () => controller.abort(),
+        TIMEOUT_SIN_NOVEDADES_MS
+      );
+    };
+    const cancelarTimers = () => {
+      clearTimeout(timerMaximo);
+      clearTimeout(timerSinNovedades);
+    };
     // Para poder elegir el aviso despues: si llego la respuesta pero venia mal,
     // el problema no fue la conexion.
     let llegoRespuesta = false;
@@ -340,19 +378,24 @@ export const ChatWidget = () => {
           // El backend manda el mensaje final del LLM, que tiene los espacios
           // correctos. Reemplaza lo acumulado por tokens sin agregar otro globo.
           accumulatedText = data;
-          updateAssistant({ content: accumulatedText });
+          textoCompleto = true;
+          updateAssistant({ content: accumulatedText, incompleta: false });
           // El texto ya esta completo: el tiempo restante es solo el TTS.
           // No abortar la conexion mientras se genera el audio.
-          clearTimeout(timer);
+          cancelarTimers();
         } else if (currentEvent === "audio" && data) {
           // El backend emite `audio` recien despues de escribir el archivo,
           // asi que no hace falta hacer polling.
           playAudio(`${API_BASE}${data.trim()}`);
         } else if (currentEvent === "error") {
-          console.error("El backend reporto un error en el stream");
-          // Si ya hay texto, no borrarlo por un fallo de audio.
+          console.error("El backend reporto un error en el stream", data);
+          // El backend usa `error` para dos cosas: si llega despues de
+          // `final_text` fallo solo el audio y el texto esta bien; si llega
+          // antes, fallo el LLM a mitad de la respuesta.
           if (!accumulatedText) {
             updateAssistant({ content: AVISO_SERVIDOR });
+          } else if (!textoCompleto) {
+            updateAssistant({ incompleta: true });
           }
         } else if (currentEvent === "done") {
           setIsLoading(false);
@@ -383,6 +426,7 @@ export const ChatWidget = () => {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        hayNovedades();
 
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split("\n");
@@ -394,6 +438,12 @@ export const ChatWidget = () => {
       // Si el backend cierra sin la linea en blanco final, no perder el evento.
       if (buffer) handleLine(buffer);
       if (currentData.length > 0) processEvent();
+
+      // El stream termino sin `final_text` (el servidor cerro la conexion a
+      // mitad de la respuesta, sin error de red): lo que hay es solo una parte.
+      if (accumulatedText && !textoCompleto) {
+        updateAssistant({ incompleta: true });
+      }
 
     } catch (error) {
       console.error("Chat error:", error);
@@ -408,13 +458,17 @@ export const ChatWidget = () => {
           ? AVISO_SERVIDOR
           : AVISO_CONEXION;
 
-      // Si ya llego texto (por ejemplo, fallo solo el audio), no borrarlo.
       if (!accumulatedText) {
         // Reemplaza el placeholder; no agrega una segunda burbuja de asistente.
         updateAssistant({ content: aviso });
+      } else if (!textoCompleto) {
+        // Se corto a mitad de la respuesta: el texto que llego se deja, pero
+        // marcado, para que no parezca que la respuesta termina ahi.
+        updateAssistant({ incompleta: true });
       }
+      // Si el texto ya estaba completo (fallo solo el audio), no se toca.
     } finally {
-      clearTimeout(timer);
+      cancelarTimers();
       setIsLoading(false);
       // Si la respuesta se corto (timeout, error), ninguna herramienta puede
       // quedar girando para siempre.
@@ -600,6 +654,11 @@ export const ChatWidget = () => {
                        <div className="group relative max-w-full">
                          <div className="rounded-2xl rounded-bl-md border border-gray-300 bg-white px-3 py-2 text-[13px] leading-snug text-gray-800 shadow-bubble select-text">
                            <RichText text={msg.content} variant="assistant" />
+                           {msg.incompleta && (
+                             <p className="mt-2 border-t border-gray-200 pt-1.5 text-[11px] leading-snug text-gray-500 italic">
+                               {AVISO_INCOMPLETA}
+                             </p>
+                           )}
                          </div>
                          <CopyButton text={plainText(msg.content)} />
                        </div>

@@ -221,7 +221,7 @@ async def chat_stream(request: ChatRequest):
             except asyncio.CancelledError:
                 logger.info("Agent worker cancelled")
             except Exception as e:
-                logger.error(f"Error en agent worker: {e}")
+                logger.exception(f"Error en agent worker ({type(e).__name__}): {e!r}")
                 had_llm_error = True
             finally:
                 agent_done.set()
@@ -239,6 +239,15 @@ async def chat_stream(request: ChatRequest):
                         logger.info(
                             f"Respuesta no reutilizable: fallo una herramienta | conv={conversation_id}"
                         )
+                    # Sin `final_text` (el LLM falló a mitad de la respuesta) lo
+                    # que hay es solo lo que llegó por tokens: se guarda igual,
+                    # pero marcado como incompleto.
+                    incompleta = had_llm_error and answered_at is None
+                    if incompleta:
+                        logger.warning(
+                            f"Respuesta incompleta: el LLM falló a mitad del texto | "
+                            f"conv={conversation_id} | {len(full_text)} caracteres"
+                        )
                     message = assistant_message(
                         full_text,
                         audio_filename,
@@ -246,6 +255,7 @@ async def chat_stream(request: ChatRequest):
                         cacheable=not had_llm_error and not tool_failed,
                         timestamp=answered_at,
                         tools=tools,
+                        incompleta=incompleta,
                     )
                     await repo.update_with_response(conversation_id, message)
                     await session.commit()

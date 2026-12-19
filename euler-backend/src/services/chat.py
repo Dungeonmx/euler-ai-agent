@@ -229,6 +229,7 @@ def assistant_message(
     reason: str | None = None,
     timestamp: str | None = None,
     tools: list[dict] | None = None,
+    incompleta: bool = False,
 ) -> dict:
     """Construye el mensaje del asistente con su metadata de procedencia.
 
@@ -239,6 +240,11 @@ def assistant_message(
     ``services.tool_usage``). Solo lo llevan las respuestas del LLM, aunque sea
     vacío (``[]`` = el modelo contestó sin usar herramientas). Las de caché y
     las de guardas no lo llevan: ahí no hubo modelo.
+
+    ``incompleta`` marca una respuesta del LLM que se cortó a mitad del texto
+    (el modelo falló antes de terminar): se guarda lo que llegó, con
+    ``incompleta: true``, para que no se confunda con una respuesta válida al
+    procesar las conversaciones. Las respuestas completas no llevan el campo.
     """
     message: dict = {
         "role": "assistant",
@@ -255,6 +261,8 @@ def assistant_message(
         message["guard_reason"] = reason
     if tools is not None and source == "llm":
         message["tools"] = list(tools)
+    if incompleta:
+        message["incompleta"] = True
     return message
 
 
