@@ -334,8 +334,6 @@ async def chat(request: ChatRequest):
             )
         logger.debug(f"Respuesta generada: {assistant_response}")
 
-        print(f"[RESPONSE] {assistant_response}", flush=True)
-
         response_format = os.environ.get("TTS_RESPONSE_FORMAT", "wav")
         audio_filename = generate_audio_filename(response_format)
         output_path = GENERATED_AUDIO_DIR / audio_filename

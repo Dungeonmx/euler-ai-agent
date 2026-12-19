@@ -30,13 +30,13 @@ class Agent:
 
         thinking_enabled = os.getenv("LLM_THINKING_ENABLED", "false").lower() in ("true", "1", "yes")
 
-        model_kwargs = {}
-        if thinking_enabled:
-            # ``chat_template_kwargs`` es específico de llama.cpp / Qwen. Con
-            # vLLM y Gemma no se envía para no romper la plantilla del modelo.
-            model_kwargs["extra_body"] = {
-                "chat_template_kwargs": {"enable_thinking": True}
-            }
+        # ``chat_template_kwargs`` es específico de llama.cpp / Qwen. Con
+        # vLLM y Gemma no se envía para no romper la plantilla del modelo.
+        extra_body = (
+            {"chat_template_kwargs": {"enable_thinking": True}}
+            if thinking_enabled
+            else None
+        )
 
         self.llm = ChatOpenAI(
             model = str(os.getenv("LLM_MODEL")),
@@ -44,7 +44,7 @@ class Agent:
             base_url = str(os.getenv("LLM_BASE_URL")),
             api_key = SecretStr(str(os.getenv("LLM_API_KEY"))),
             default_headers = {"User-Agent": "python-httpx/0.28.1"},
-            model_kwargs=model_kwargs,
+            extra_body=extra_body,
         )
 
         self.tools = [
